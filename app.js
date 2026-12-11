@@ -1,19 +1,35 @@
 (function() {
     'use strict';
 
+    const firebaseConfig = {
+        apiKey: "AIzaSyACPquuQFR5QfSeTxmIeGGVH-wQgvjZMDM",
+        authDomain: "narkolarp.firebaseapp.com",
+        databaseURL: "https://narkolarp-default-rtdb.firebaseio.com",
+        projectId: "narkolarp",
+        storageBucket: "narkolarp.firebasestorage.app",
+        messagingSenderId: "16238094047",
+        appId: "1:16238094047:web:d2c1646bcbd255bc836b6a",
+        measurementId: "G-YQ6HHN1YGX"
+    };
+
+    firebase.initializeApp(firebaseConfig);
+    const db = firebase.database();
+
+    const AVATARS = ['😀','😎','🤓','😺','🦊','🐼','🐸','👽','🤖','🦄','🐙','🐲'];
+
     const state = {
         isHost: false,
-        myPeerId: null,
+        myId: null,
         roomId: null,
-        peer: null,
-        connections: [],
-        mediaCalls: [],
         currentSource: { type: null, url: null, iframeHtml: null },
         isRemoteAction: false,
         player: null,
         hls: null,
-        localStream: null,
-        peerNames: {}
+        profile: { nick: '', avatar: AVATARS[0] },
+        roomRef: null,
+        listeners: [],
+        lastSentTime: 0,
+        peers: {}
     };
 
     const DOM = {
@@ -30,8 +46,53 @@
         localFileInput: document.getElementById('local-file-input'),
         fileNameDisplay: document.getElementById('file-name-display'),
         copyLinkBtn: document.getElementById('copy-link-btn'),
-        reactionBtns: document.querySelectorAll('.reaction-btn')
+        reactionBtns: document.querySelectorAll('.reaction-btn'),
+        nicknameInput: document.getElementById('nickname-input'),
+        saveProfileBtn: document.getElementById('save-profile-btn'),
+        avatarPicker: document.getElementById('avatar-picker'),
+        hostOnlySections: document.querySelectorAll('.host-only')
     };
+
+    function loadProfile() {
+        try {
+            const saved = JSON.parse(localStorage.getItem('narkolarp_profile') || '{}');
+            if (saved.nick) state.profile.nick = saved.nick;
+            if (saved.avatar) state.profile.avatar = saved.avatar;
+        } catch (e) {}
+        if (!state.profile.avatar) state.profile.avatar = AVATARS[Math.floor(Math.random() * AVATARS.length)];
+    }
+
+    function saveProfile() {
+        localStorage.setItem('narkolarp_profile', JSON.stringify(state.profile));
+    }
+
+    function buildAvatarPicker() {
+        DOM.avatarPicker.innerHTML = '';
+        AVATARS.forEach(a => {
+            const btn = document.createElement('button');
+            btn.className = 'avatar-option' + (a === state.profile.avatar ? ' selected' : '');
+            btn.textContent = a;
+            btn.addEventListener('click', () => {
+                state.profile.avatar = a;
+                buildAvatarPicker();
+                saveProfile();
+                updateMyPresence();
+            });
+            DOM.avatarPicker.appendChild(btn);
+        });
+    }
+
+    function initProfileUI() {
+        loadProfile();
+        DOM.nicknameInput.value = state.profile.nick;
+        buildAvatarPicker();
+        DOM.saveProfileBtn.addEventListener('click', () => {
+            const nick = DOM.nicknameInput.value.trim();
+            if (nick) state.profile.nick = nick;
+            saveProfile();
+            updateMyPresence();
+        });
+    }
 
     function initPlayer() {
         if (!state.player) {
@@ -43,250 +104,167 @@
 
             state.player.on('play', () => {
                 if (state.isHost && !state.isRemoteAction) {
-                    broadcast({ type: 'play' });
+                    writeState({ isPlaying: true });
                 }
             });
-
             state.player.on('pause', () => {
                 if (state.isHost && !state.isRemoteAction) {
-                    broadcast({ type: 'pause' });
+                    writeState({ isPlaying: false });
                 }
             });
-
             state.player.on('seeked', () => {
                 if (state.isHost && !state.isRemoteAction) {
-                    broadcast({ 
-                        type: 'seek', 
-                        time: state.player.currentTime 
-                    });
+                    writeState({ currentTime: state.player.currentTime });
                 }
             });
         }
     }
 
-    function initPeer() {
+    function initRoom() {
         const hash = window.location.hash.slice(1);
-        
+
         if (!hash) {
             state.isHost = true;
             const roomId = generateRoomId();
             state.roomId = roomId;
             window.location.hash = roomId;
-            
+
             DOM.roleBadge.textContent = 'Хост';
             DOM.roleBadge.style.color = 'var(--success)';
             DOM.roleBadge.style.borderColor = 'var(--success)';
-            
-            state.peer = new Peer(roomId, { debug: 1 });
-            
-            state.peer.on('open', (id) => {
-                state.myPeerId = id;
-                updateConnectionStatus(true);
-                updatePeerList();
-            });
-
-            state.peer.on('connection', (conn) => {
-                state.connections.push(conn);
-                
-                conn.on('data', (data) => handleDataFromGuest(conn, data));
-                conn.on('close', () => {
-                    state.connections = state.connections.filter(c => c !== conn);
-                    updatePeerList();
-                });
-                
-                sendCurrentStateTo(conn);
-                updatePeerList();
-
-                if (state.localStream) {
-                    const call = state.peer.call(conn.peer, state.localStream);
-                    if (call) {
-                        state.mediaCalls.push(call);
-                        call.on('close', () => {
-                            state.mediaCalls = state.mediaCalls.filter(c => c !== call);
-                        });
-                    }
-                }
-            });
-
-            state.peer.on('call', (call) => {
-                call.answer();
-            });
-
+            DOM.hostOnlySections.forEach(el => el.classList.add('visible'));
         } else {
             state.isHost = false;
             state.roomId = hash;
-            
             DOM.roleBadge.textContent = 'Участник';
             DOM.roleBadge.style.color = 'var(--accent)';
             DOM.roleBadge.style.borderColor = 'var(--accent)';
-            
-            state.peer = new Peer(null, { debug: 1 });
-            
-            state.peer.on('open', (id) => {
-                state.myPeerId = id;
-                updateConnectionStatus(true);
-                
-                const conn = state.peer.connect(state.roomId, { reliable: true });
-                state.connections.push(conn);
-                
-                conn.on('open', () => {
-                    updatePeerList();
-                });
-                
-                conn.on('data', (data) => handleDataFromHost(data));
-                conn.on('close', () => {
-                    updateConnectionStatus(false);
-                });
-            });
-
-            state.peer.on('call', (call) => {
-                call.answer();
-                call.on('stream', (remoteStream) => {
-                    DOM.player.srcObject = remoteStream;
-                    DOM.iframeContainer.classList.add('hidden');
-                    DOM.player.classList.remove('hidden');
-                    if (state.player) {
-                        state.player.play().catch(e => console.log('Autoplay blocked'));
-                    }
-                });
-            });
         }
 
-        state.peer.on('error', (err) => {
-            console.error('PeerJS ошибка:', err);
-            updateConnectionStatus(false);
-            alert('Ошибка соединения: ' + err.type);
-        });
+        state.myId = 'u_' + Math.random().toString(36).substr(2, 9);
+        state.roomRef = db.ref('rooms/' + state.roomId);
 
-        state.peer.on('disconnected', () => {
-            updateConnectionStatus(false);
-            setTimeout(() => state.peer.reconnect(), 3000);
-        });
+        updateConnectionStatus(true);
+        setupPresence();
+        listenRoom();
     }
 
-    function handleDataFromGuest(conn, data) {
-        if (data.type === 'reaction') {
-            relayToOthers(conn, data);
-            showReaction(data.emoji);
-        } else if (data.type === 'request-state') {
-            sendCurrentStateTo(conn);
-        }
+    function generateRoomId() {
+        const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+        let r = '';
+        for (let i = 0; i < 6; i++) r += chars.charAt(Math.floor(Math.random() * chars.length));
+        return r;
     }
 
-    function handleDataFromHost(data) {
-        switch (data.type) {
-            case 'sync-state':
-                applyState(data);
-                break;
-            case 'play':
-                if (!state.isHost) {
-                    state.isRemoteAction = true;
-                    state.player.play().catch(e => console.log('Autoplay blocked'));
-                    setTimeout(() => state.isRemoteAction = false, 100);
-                }
-                break;
-            case 'pause':
-                if (!state.isHost) {
-                    state.isRemoteAction = true;
-                    state.player.pause();
-                    setTimeout(() => state.isRemoteAction = false, 100);
-                }
-                break;
-            case 'seek':
-                if (!state.isHost) {
-                    state.isRemoteAction = true;
-                    state.player.currentTime = data.time;
-                    setTimeout(() => state.isRemoteAction = false, 100);
-                }
-                break;
-            case 'change-source':
-                if (!state.isHost) {
-                    applySource(data.source);
-                }
-                break;
-            case 'reaction':
-                showReaction(data.emoji);
-                break;
-            case 'peer-list':
-                if (!state.isHost) {
-                    updatePeerListUI(data.peers, data.count);
-                }
-                break;
-        }
-    }
-
-    function broadcast(data) {
-        state.connections.forEach(conn => {
-            if (conn.open) {
-                conn.send(data);
-            }
-        });
-    }
-
-    function relayToOthers(senderConn, data) {
-        state.connections.forEach(conn => {
-            if (conn !== senderConn && conn.open) {
-                conn.send(data);
-            }
-        });
-    }
-
-    function sendCurrentStateTo(conn) {
-        if (!state.isHost) return;
-        
-        const syncData = {
-            type: 'sync-state',
-            source: state.currentSource,
-            isPlaying: state.player ? !state.player.paused : false,
-            currentTime: state.player ? state.player.currentTime : 0,
-            peers: getPeerNames(),
-            count: state.connections.length + 1
+    function setupPresence() {
+        const myRef = state.roomRef.child('peers/' + state.myId);
+        const presence = {
+            nick: state.profile.nick || (state.isHost ? 'Хост' : 'Гость'),
+            avatar: state.profile.avatar,
+            isHost: state.isHost,
+            joinedAt: firebase.database.ServerValue.TIMESTAMP
         };
-        
-        if (conn.open) {
-            conn.send(syncData);
+        myRef.set(presence);
+        myRef.onDisconnect().remove();
+    }
+
+    function updateMyPresence() {
+        if (!state.roomRef) return;
+        state.roomRef.child('peers/' + state.myId).update({
+            nick: state.profile.nick || (state.isHost ? 'Хост' : 'Гость'),
+            avatar: state.profile.avatar
+        });
+    }
+
+    function listenRoom() {
+        const stateRef = state.roomRef.child('state');
+        const stateCb = stateRef.on('value', (snap) => {
+            const val = snap.val();
+            if (!val) return;
+            if (state.isHost) return;
+            applyRemoteState(val);
+        });
+        state.listeners.push(() => stateRef.off('value', stateCb));
+
+        const peersRef = state.roomRef.child('peers');
+        const peersCb = peersRef.on('value', (snap) => {
+            const val = snap.val() || {};
+            state.peers = val;
+            updatePeerListUI(val);
+        });
+        state.listeners.push(() => peersRef.off('value', peersCb));
+
+        const reactionsRef = state.roomRef.child('reactions');
+        const reactionsCb = reactionsRef.on('child_added', (snap) => {
+            const val = snap.val();
+            if (val && val.emoji && val.from !== state.myId) {
+                showReaction(val.emoji);
+            }
+            setTimeout(() => snap.ref.remove(), 3000);
+        });
+        state.listeners.push(() => reactionsRef.off('child_added', reactionsCb));
+    }
+
+    function applyRemoteState(val) {
+        if (val.source && val.source.url !== state.currentSource.url) {
+            applySource(val.source);
+        } else if (val.source && val.source.iframeHtml && val.source.iframeHtml !== state.currentSource.iframeHtml) {
+            applySource(val.source);
+        }
+
+        if (typeof val.currentTime === 'number' && !isNaN(val.currentTime)) {
+            const diff = Math.abs(DOM.player.currentTime - val.currentTime);
+            if (diff > 1.5) {
+                state.isRemoteAction = true;
+                DOM.player.currentTime = val.currentTime;
+                setTimeout(() => { state.isRemoteAction = false; }, 300);
+            }
+        }
+
+        if (typeof val.isPlaying === 'boolean') {
+            state.isRemoteAction = true;
+            if (val.isPlaying && DOM.player.paused) {
+                DOM.player.play().catch(() => {});
+            } else if (!val.isPlaying && !DOM.player.paused) {
+                DOM.player.pause();
+            }
+            setTimeout(() => { state.isRemoteAction = false; }, 300);
         }
     }
 
-    function applyState(data) {
-        if (data.source && (data.source.url || data.source.iframeHtml)) {
-            applySource(data.source);
-        }
-        
-        if (data.currentTime > 0) {
-            state.isRemoteAction = true;
-            DOM.player.currentTime = data.currentTime;
-            setTimeout(() => {
-                if (data.isPlaying) {
-                    state.player.play().catch(e => console.log('Autoplay blocked'));
-                } else {
-                    state.player.pause();
-                }
-                state.isRemoteAction = false;
-            }, 300);
-        }
-        
-        if (data.peers) {
-            updatePeerListUI(data.peers, data.count);
-        }
+    function writeState(partial) {
+        if (!state.isHost || !state.roomRef) return;
+        const data = {};
+        if ('isPlaying' in partial) data.isPlaying = partial.isPlaying;
+        if ('currentTime' in partial) data.currentTime = partial.currentTime;
+        if ('source' in partial) data.source = partial.source;
+        data.updatedAt = firebase.database.ServerValue.TIMESTAMP;
+        state.roomRef.child('state').update(data);
+    }
+
+    function hostChangeSource(source) {
+        state.currentSource = source;
+        applySource(source);
+        if (!state.roomRef) return;
+        state.roomRef.child('state').set({
+            source: source,
+            isPlaying: false,
+            currentTime: 0,
+            updatedAt: firebase.database.ServerValue.TIMESTAMP
+        });
+        if (state.player) state.player.pause();
     }
 
     function applySource(source) {
         state.currentSource = source;
-        
-        if (state.hls) {
-            state.hls.destroy();
-            state.hls = null;
-        }
-        
+        if (state.hls) { state.hls.destroy(); state.hls = null; }
         DOM.iframeContainer.classList.add('hidden');
         DOM.iframeContainer.innerHTML = '';
         DOM.player.classList.remove('hidden');
-        
+
         if (source.type === 'iframe' && source.iframeHtml) {
             DOM.player.classList.add('hidden');
             DOM.iframeContainer.classList.remove('hidden');
-            
             const match = source.iframeHtml.match(/src=["']([^"']+)["']/);
             if (match && match[1]) {
                 const iframe = document.createElement('iframe');
@@ -295,25 +273,20 @@
                 iframe.allowFullscreen = true;
                 DOM.iframeContainer.appendChild(iframe);
             }
-            
             if (state.player) state.player.pause();
-            
         } else if (source.type === 'url') {
             DOM.player.classList.remove('hidden');
-            
             if (source.url.includes('.m3u8')) {
                 if (Hls.isSupported()) {
                     state.hls = new Hls();
                     state.hls.loadSource(source.url);
                     state.hls.attachMedia(DOM.player);
-                    state.hls.on(Hls.Events.MANIFEST_PARSED, () => {});
                 } else if (DOM.player.canPlayType('application/vnd.apple.mpegurl')) {
                     DOM.player.src = source.url;
                 }
             } else {
                 DOM.player.src = source.url;
             }
-            
             if (state.player) {
                 state.player.source = {
                     type: 'video',
@@ -323,202 +296,100 @@
         }
     }
 
-    function hostChangeSource(source) {
-        state.currentSource = source;
-        applySource(source);
-        
-        broadcast({
-            type: 'change-source',
-            source: source
-        });
-        
-        if (state.player) {
-            state.player.pause();
-        }
-    }
-
-    async function handleLocalFile(file) {
-        if (!state.isHost) {
-            alert('Только хост может выбирать локальный файл.');
-            return;
-        }
-        
+    function handleLocalFile(file) {
+        if (!state.isHost) { alert('Только хост может выбирать локальный файл.'); return; }
         DOM.fileNameDisplay.textContent = file.name;
-        
         const objectUrl = URL.createObjectURL(file);
-        const source = { type: 'url', url: objectUrl };
-        hostChangeSource(source);
-        
+        hostChangeSource({ type: 'url', url: objectUrl });
         DOM.player.src = objectUrl;
-        
-        DOM.player.onloadedmetadata = () => {
-            try {
-                const stream = DOM.player.captureStream();
-                state.localStream = stream;
-                
-                state.connections.forEach(conn => {
-                    if (conn.open) {
-                        const call = state.peer.call(conn.peer, stream);
-                        if (call) {
-                            state.mediaCalls.push(call);
-                            call.on('close', () => {
-                                state.mediaCalls = state.mediaCalls.filter(c => c !== call);
-                            });
-                        }
-                    }
-                });
-            } catch (e) {
-                console.error('Не удалось захватить поток:', e);
-                alert('Ваш браузер не поддерживает стриминг локального файла через WebRTC.');
-            }
-        };
     }
 
     function sendReaction(emoji) {
-        showReaction(emoji);
-        
-        if (state.isHost) {
-            broadcast({ type: 'reaction', emoji });
-        } else {
-            const conn = state.connections[0];
-            if (conn && conn.open) {
-                conn.send({ type: 'reaction', emoji });
-            }
-        }
+        if (!state.roomRef) return;
+        const ref = state.roomRef.child('reactions').push();
+        ref.set({ emoji: emoji, from: state.myId, ts: firebase.database.ServerValue.TIMESTAMP });
     }
 
     function showReaction(emoji) {
         const el = document.createElement('div');
         el.className = 'floating-emoji';
         el.textContent = emoji;
-        
-        const left = 10 + Math.random() * 80;
-        el.style.left = left + '%';
-        
+        el.style.left = (10 + Math.random() * 80) + '%';
         DOM.reactionsLayer.appendChild(el);
-        
-        setTimeout(() => {
-            if (el.parentNode) el.parentNode.removeChild(el);
-        }, 2500);
-    }
-
-    function generateRoomId() {
-        const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
-        let result = '';
-        for (let i = 0; i < 6; i++) {
-            result += chars.charAt(Math.floor(Math.random() * chars.length));
-        }
-        return result;
+        setTimeout(() => { if (el.parentNode) el.parentNode.removeChild(el); }, 2500);
     }
 
     function updateConnectionStatus(online) {
-        if (online) {
-            DOM.connStatus.classList.add('online');
-            DOM.connStatus.classList.remove('offline');
-        } else {
-            DOM.connStatus.classList.remove('online');
-            DOM.connStatus.classList.add('offline');
-        }
+        DOM.connStatus.classList.toggle('online', online);
+        DOM.connStatus.classList.toggle('offline', !online);
     }
 
-    function updatePeerList() {
-        if (!state.isHost) return;
-        
-        const names = getPeerNames();
-        const count = state.connections.length + 1;
-        
-        updatePeerListUI(names, count);
-        
-        broadcast({
-            type: 'peer-list',
-            peers: names,
-            count: count
-        });
-    }
-
-    function getPeerNames() {
-        const names = ['Хост'];
-        state.connections.forEach((conn, idx) => {
-            names.push(`Гость ${idx + 1}`);
-        });
-        return names;
-    }
-
-    function updatePeerListUI(names, count) {
-        DOM.peerCount.textContent = count;
-        
+    function updatePeerListUI(peers) {
+        const entries = Object.entries(peers || {});
+        DOM.peerCount.textContent = entries.length;
         DOM.peerList.innerHTML = '';
-        
-        names.forEach((name, idx) => {
+        entries.sort((a, b) => (b[1].isHost ? 1 : 0) - (a[1].isHost ? 1 : 0));
+        entries.forEach(([id, p]) => {
             const li = document.createElement('li');
-            li.className = 'peer-item' + (idx === 0 ? ' self' : '');
-            li.textContent = name;
+            li.className = 'peer-item' + (id === state.myId ? ' self' : '');
+            const av = document.createElement('span');
+            av.className = 'peer-avatar';
+            av.textContent = p.avatar || '👤';
+            const name = document.createElement('span');
+            name.className = 'peer-name';
+            name.textContent = p.nick || 'Гость';
+            li.appendChild(av);
+            li.appendChild(name);
             DOM.peerList.appendChild(li);
         });
     }
 
     function setupUI() {
         DOM.loadUrlBtn.addEventListener('click', () => {
-            if (!state.isHost) {
-                alert('Только хост может менять видео.');
-                return;
-            }
-            
+            if (!state.isHost) { alert('Только хост может менять видео.'); return; }
             const input = DOM.videoUrlInput.value.trim();
             if (!input) return;
-            
             let source;
-            
-            if (input.includes('<iframe')) {
-                source = { type: 'iframe', iframeHtml: input };
-            } else if (input.startsWith('http')) {
-                source = { type: 'url', url: input };
-            } else {
-                alert('Введите корректную ссылку или iframe код.');
-                return;
-            }
-            
+            if (input.includes('<iframe')) source = { type: 'iframe', iframeHtml: input };
+            else if (input.startsWith('http')) source = { type: 'url', url: input };
+            else { alert('Введите корректную ссылку или iframe код.'); return; }
             hostChangeSource(source);
         });
 
         DOM.localFileInput.addEventListener('change', (e) => {
             const file = e.target.files[0];
-            if (file) {
-                handleLocalFile(file);
-            }
+            if (file) handleLocalFile(file);
         });
 
         DOM.copyLinkBtn.addEventListener('click', () => {
             const url = window.location.href;
             navigator.clipboard.writeText(url).then(() => {
-                const originalText = DOM.copyLinkBtn.textContent;
+                const t = DOM.copyLinkBtn.textContent;
                 DOM.copyLinkBtn.textContent = 'Скопировано!';
-                setTimeout(() => {
-                    DOM.copyLinkBtn.textContent = originalText;
-                }, 2000);
-            }).catch(() => {
-                alert('Ссылка: ' + url);
-            });
+                setTimeout(() => { DOM.copyLinkBtn.textContent = t; }, 2000);
+            }).catch(() => alert('Ссылка: ' + url));
         });
 
         DOM.reactionBtns.forEach(btn => {
-            btn.addEventListener('click', () => {
-                const emoji = btn.dataset.emoji;
-                sendReaction(emoji);
-            });
+            btn.addEventListener('click', () => sendReaction(btn.dataset.emoji));
         });
 
         DOM.videoUrlInput.addEventListener('keypress', (e) => {
-            if (e.key === 'Enter') {
-                DOM.loadUrlBtn.click();
-            }
+            if (e.key === 'Enter') DOM.loadUrlBtn.click();
         });
     }
 
     function start() {
+        initProfileUI();
         initPlayer();
         setupUI();
-        initPeer();
+        initRoom();
+
+        setInterval(() => {
+            if (state.isHost && state.player && !DOM.player.paused && !state.isRemoteAction) {
+                writeState({ currentTime: DOM.player.currentTime, isPlaying: true });
+            }
+        }, 2000);
     }
 
     if (document.readyState === 'loading') {
