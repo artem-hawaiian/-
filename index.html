@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SyncScreen — нарколарп</title>
+    <link rel="stylesheet" href="https://cdn.plyr.io/3.7.8/plyr.css" />
+    <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+    <div class="app-container">
+        <header class="header">
+            <div class="logo">SyncScreen</div>
+            <div class="status-area">
+                <span id="role-badge" class="badge">Хост</span>
+                <span id="conn-status" class="status-dot offline" title="Ожидание"></span>
+            </div>
+        </header>
+
+        <main class="main-content">
+            <div class="player-wrapper" id="player-wrapper">
+                <video id="player" playsinline controls crossorigin></video>
+                <div id="iframe-container" class="hidden"></div>
+                <div id="reactions-layer" class="reactions-layer"></div>
+            </div>
+
+            <aside class="sidebar">
+                <div class="sidebar-section">
+                    <h3>В комнате <span id="peer-count">1</span></h3>
+                    <ul id="peer-list" class="peer-list">
+                        <li class="peer-item self">Вы (Хост)</li>
+                    </ul>
+                </div>
+                <div class="sidebar-section">
+                    <h3>Реакции</h3>
+                    <div class="reaction-buttons">
+                        <button class="reaction-btn" data-emoji="😍">😍</button>
+                        <button class="reaction-btn" data-emoji="🔥">🔥</button>
+                        <button class="reaction-btn" data-emoji="😂">😂</button>
+                        <button class="reaction-btn" data-emoji="😱">😱</button>
+                        <button class="reaction-btn" data-emoji="👍">👍</button>
+                        <button class="reaction-btn" data-emoji="💩">💩</button>
+                    </div>
+                </div>
+            </aside>
+        </main>
+
+        <footer class="control-panel">
+            <div class="input-group">
+                <input type="text" id="video-url-input" placeholder="Вставьте ссылку на видео (.mp4, .m3u8) или iframe код">
+                <button id="load-url-btn" class="btn primary">Загрузить</button>
+            </div>
+            <div class="file-group">
+                <label for="local-file-input" class="btn secondary">Выбрать файл</label>
+                <input type="file" id="local-file-input" accept="video/*" hidden>
+                <span id="file-name-display" class="file-name"></span>
+            </div>
+            <button id="copy-link-btn" class="btn accent">Скопировать ссылку</button>
+        </footer>
+    </div>
+
+    <script src="https://cdn.plyr.io/3.7.8/plyr.polyfilled.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/hls.js@1"></script>
+    <script src="https://unpkg.com/peerjs@1.5.2/dist/peerjs.min.js"></script>
+    <script src="app.js"></script>
+</body>
+</html>
