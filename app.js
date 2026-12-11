@@ -269,7 +269,7 @@
             if (match && match[1]) {
                 const iframe = document.createElement('iframe');
                 iframe.src = match[1];
-                iframe.allow = 'autoplay; fullscreen; picture-in-picture';
+                iframe.allow = 'autoplay; encrypted-media; fullscreen; picture-in-picture';
                 iframe.allowFullscreen = true;
                 DOM.iframeContainer.appendChild(iframe);
             }
@@ -349,10 +349,37 @@
             if (!state.isHost) { alert('Только хост может менять видео.'); return; }
             const input = DOM.videoUrlInput.value.trim();
             if (!input) return;
+
             let source;
-            if (input.includes('<iframe')) source = { type: 'iframe', iframeHtml: input };
-            else if (input.startsWith('http')) source = { type: 'url', url: input };
-            else { alert('Введите корректную ссылку или iframe код.'); return; }
+
+            const vkMatch = input.match(/(?:vkvideo\.ru|vk\.com)\/video(-?\d+)_(\d+)(?:\?t=([\dhms]+))?/);
+            
+            if (vkMatch) {
+                const oid = vkMatch[1];
+                const vid = vkMatch[2];
+                const timeParam = vkMatch[3];
+
+                let iframeSrc = `https://vk.ru/video_ext.php?oid=${oid}&id=${vid}&hd=2`;
+                if (timeParam) {
+                    iframeSrc += `&t=${timeParam}`;
+                }
+
+                source = { 
+                    type: 'iframe', 
+                    iframeHtml: `<iframe src="${iframeSrc}" width="100%" height="100%" allow="autoplay; encrypted-media; fullscreen; picture-in-picture;" frameborder="0" allowfullscreen></iframe>` 
+                };
+            } 
+            else if (input.includes('<iframe')) {
+                source = { type: 'iframe', iframeHtml: input };
+            } 
+            else if (input.startsWith('http')) {
+                source = { type: 'url', url: input };
+            } 
+            else {
+                alert('Введите корректную ссылку (VK, .mp4, .m3u8) или iframe код.');
+                return;
+            }
+
             hostChangeSource(source);
         });
 
